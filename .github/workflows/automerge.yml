@@ -1,0 +1,44 @@
+name: automerge
+
+# Merge rule (see .github/MERGE_RULES.md): when the smoke workflow finishes
+# successfully on a pull request, squash-merge that PR, pinned to the exact
+# commit that was tested. This file runs from the default branch, so a PR
+# cannot change its own merge rule.
+
+on:
+  workflow_run:
+    workflows: ["smoke"]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Squash-merge the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          BASE: main
+        run: |
+          set -euo pipefail
+          owner="${REPO%%/*}"
+          pr=$(gh api "repos/${REPO}/pulls?state=open&head=${owner}:${BRANCH}&base=${BASE}" \
+            --jq "[.[] | select(.head.sha == \"${SHA}\" and (.draft | not)
+                   and ([.labels[].name] | index(\"no-automerge\") | not))][0].number // empty")
+          if [ -z "$pr" ]; then
+            echo "No open, non-draft PR into ${BASE} at ${SHA}; nothing to merge."
+            exit 0
+          fi
+          echo "Merging PR #${pr} at ${SHA}"
+          gh api -X PUT "repos/${REPO}/pulls/${pr}/merge" -f merge_method=squash -f sha="${SHA}"
